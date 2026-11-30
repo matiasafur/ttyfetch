@@ -504,7 +504,7 @@ def main() -> None:
     ap.add_argument("--logo", help="cover | ubuntu | ubuntu-bare | hyprland | none | path to an image")
     ap.add_argument("--style", choices=cover.STYLES, help="logo drawing style")
     ap.add_argument("--cycle", action="store_true", help="switch to the next logo and save it")
-    ap.add_argument("--live", action="store_true", help="fill the window and keep updating (Ctrl+C quits)")
+    ap.add_argument("--live", action="store_true", help="fill the window and keep updating (q, Esc or Ctrl+C quit)")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -528,21 +528,59 @@ def main() -> None:
         console.print(render(w, max(8, h - 2), c, st, playing, img, style, pal.get("name", ""), fill=False), crop=True)
         return
 
-    # live: fill the window, follow resizes and theme changes, update now playing
-    from rich.live import Live
-    art_url, img = None, None
-    with Live(console=console, screen=True, auto_refresh=False) as live:
-        try:
-            while True:
-                pal = theme.load()
-                c = lambda k, pal=pal: "#" + pal[k]
-                playing = now_playing()
-                url = playing["art"] if playing else ""
-                if url != art_url or img is None:
-                    art_url, img = url, logo_image(logo, playing, pal)
-                w, h = console.size
-                live.update(render(w, h, c, st, playing, img, style, pal.get("name", ""), fill=True), refresh=True)
-                time.sleep(1)
-        except KeyboardInterrupt:
-            pass
+    live_mode(console, st, logo, style)
 
+
+def live_mode(console: Console, st: dict, logo: str, style: str) -> None:
+    """Fill the window, follow resizes and theme changes, update now playing.
+    q / Esc / Ctrl+C quit. Ctrl+Z restores the terminal before suspending."""
+    import select
+    import signal
+    import sys
+    import termios
+    import tty
+    from rich.live import Live
+
+    stdin = sys.stdin
+    saved = termios.tcgetattr(stdin) if stdin.isatty() else None
+    live = Live(console=console, screen=True, auto_refresh=False)
+
+    def enter() -> None:
+        if saved:
+            tty.setcbreak(stdin)                 # read q / Esc without Enter
+        live.start()
+
+    def leave() -> None:
+        live.stop()                              # back to the normal screen, cursor visible
+        console.show_cursor(True)
+        if saved:
+            termios.tcsetattr(stdin, termios.TCSADRAIN, saved)
+
+    def on_suspend(signum, frame) -> None:      # Ctrl+Z
+        leave()
+        signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+        os.kill(os.getpid(), signal.SIGTSTP)     # really stop here; resumes on fg
+        signal.signal(signal.SIGTSTP, on_suspend)
+        enter()
+
+    signal.signal(signal.SIGTSTP, on_suspend)
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+    art_url, img = None, None
+    enter()
+    try:
+        while True:
+            pal = theme.load()
+            c = lambda k, pal=pal: "#" + pal[k]
+            playing = now_playing()
+            url = playing["art"] if playing else ""
+            if url != art_url or img is None:
+                art_url, img = url, logo_image(logo, playing, pal)
+            w, h = console.size
+            live.update(render(w, h, c, st, playing, img, style, pal.get("name", ""), fill=True), refresh=True)
+            ready = select.select([stdin], [], [], 1)[0] if saved else time.sleep(1)
+            if ready and stdin.read(1) in ("q", "Q", "\x1b"):
+                break
+    except KeyboardInterrupt:
+        pass
+    finally:
+        leave()

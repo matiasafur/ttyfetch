@@ -37,7 +37,7 @@ ln -s "$PWD/.venv/bin/ttyfetch" ~/.local/bin/ttyfetch
 
 ```sh
 ttyfetch                    # print once
-ttyfetch --live             # fill the window and keep updating (Ctrl+C quits)
+ttyfetch --live             # fill the window and keep updating (q, Esc or Ctrl+C quit)
 ttyfetch --cycle            # next logo: cover, ubuntu, ubuntu-bare, hyprland, none
 ttyfetch --logo ~/image.png # any image, just this time
 ttyfetch --style braille    # another drawing style
