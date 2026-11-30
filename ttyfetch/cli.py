@@ -200,16 +200,69 @@ def contrast(a: tuple, b: tuple) -> float:
     return (la + 0.05) / (lb + 0.05)
 
 
+def _to_oklab(rgb):
+    def lin(v):
+        v /= 255
+        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = (lin(v) for v in rgb)
+    l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b) ** (1 / 3)
+    m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b) ** (1 / 3)
+    s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b) ** (1 / 3)
+    return (0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+            1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+            0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
+
+
+def _from_oklab(lab):
+    L, a, b = lab
+    l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3
+    m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3
+    s = (L - 0.0894841775 * a - 1.2914855480 * b) ** 3
+    rgb = (4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+           -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+           -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)
+    def enc(v):
+        v = max(0.0, min(1.0, v))
+        return round(255 * (v * 12.92 if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055))
+    return tuple(enc(v) for v in rgb)
+
+
+def mix(c1, c2, t: float):
+    """Mix two colors in OkLab, like Hyprland does for its border gradients."""
+    a, b = _to_oklab(c1), _to_oklab(c2)
+    return _from_oklab(tuple(x + (y - x) * t for x, y in zip(a, b)))
+
+
+def border_gradient(size: tuple[int, int], pal: dict) -> Image.Image:
+    """The Hyprland active-border gradient: a1 to a2 at 45 degrees
+    (col.active_border = rgb(a1) rgb(a2) 45deg), from bottom left to top right."""
+    w, h = size
+    c1, c2 = hex_rgb(pal["a1"]), hex_rgb(pal["a2"])
+    small = Image.new("RGB", (64, 64))
+    px = small.load()
+    for y in range(64):
+        for x in range(64):
+            t = (x + (63 - y)) / 126            # 0 at bottom left, 1 at top right
+            px[x, y] = mix(c1, c2, t)
+    return small.resize((w, h), Image.BILINEAR)
+
+
+def mid_color(pal: dict) -> tuple[int, int, int]:
+    return mix(hex_rgb(pal["a1"]), hex_rgb(pal["a2"]), 0.5)
+
+
 def themed_ubuntu(pal: dict, tile: bool = True) -> Image.Image | None:
     """The Ubuntu icon in theme colors, like the original (orange tile, white
-    symbol): the tile in the accent color and the symbol in the text color.
-    Without the tile, the symbol alone in the accent color."""
+    symbol): the tile with the window-border gradient and the symbol in the text
+    or background color, whichever reads better. Without the tile, the symbol
+    alone with the gradient."""
     try:
         img = Image.open(UBUNTU_ICON).convert("RGBA")
     except OSError:
         return None
-    accent, bg, fg = hex_rgb(pal["a1"]), hex_rgb(pal["bg"]), hex_rgb(pal["fg"])
-    on_tile = fg if contrast(fg, accent) >= contrast(bg, accent) else bg
+    bg, fg, mid = hex_rgb(pal["bg"]), hex_rgb(pal["fg"]), mid_color(pal)
+    on_tile = fg if contrast(fg, mid) >= contrast(bg, mid) else bg
+    grad = border_gradient(img.size, pal)
     alpha = img.getchannel("A")
     # the symbol is white: its weakest channel is high, unlike the orange tile and its edge
     rgb = img.convert("RGB")
@@ -218,9 +271,9 @@ def themed_ubuntu(pal: dict, tile: bool = True) -> Image.Image | None:
     symbol = weakest.point(lambda v: max(0, min(255, (v - 150) * 255 // 90)))   # tile → 0, symbol → 255
     base = Image.new("RGB", img.size, bg)
     if tile:
-        base.paste(Image.new("RGB", img.size, accent), mask=alpha)
+        base.paste(grad, mask=alpha)
     sym_mask = Image.composite(symbol, Image.new("L", img.size, 0), alpha)
-    base.paste(Image.new("RGB", img.size, on_tile if tile else accent), mask=sym_mask)
+    base.paste(Image.new("RGB", img.size, on_tile) if tile else grad, mask=sym_mask)
     if not tile:   # no tile: crop to the symbol
         box = sym_mask.point(lambda v: 255 if v > 60 else 0).getbbox()
         if box:
@@ -273,17 +326,12 @@ def hyprland_mask() -> Image.Image | None:
 
 
 def themed_hyprland(pal: dict) -> Image.Image | None:
-    """The Hyprland drop with a one-hue gradient like the original: the accent
-    color, lighter at the top (mixed with the text color) and pure at the bottom."""
+    """The Hyprland drop with the window-border gradient (a1 to a2, 45 degrees)."""
     mask = hyprland_mask()
     if mask is None:
         return None
-    bottom, fg, bg = hex_rgb(pal["a1"]), hex_rgb(pal["fg"]), hex_rgb(pal["bg"])
-    top = tuple(int(a + (f - a) * 0.45) for a, f in zip(bottom, fg))
-    grad = Image.new("RGB", mask.size)
-    for y in range(mask.height):
-        t = y / max(1, mask.height - 1)
-        grad.paste(tuple(int(a + (b - a) * t) for a, b in zip(top, bottom)), (0, y, mask.width, y + 1))
+    bg = hex_rgb(pal["bg"])
+    grad = border_gradient(mask.size, pal)
     base = Image.new("RGB", mask.size, bg)
     base.paste(grad, mask=mask)
     return base
