@@ -1,0 +1,18 @@
+[project]
+name = "ttyfetch"
+version = "0.1.0"
+description = "System info with a text-art logo, theme colors and what is playing"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = ["pillow>=10.0", "rich>=13.0"]
+
+[project.scripts]
+ttyfetch = "ttyfetch.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["ttyfetch"]
